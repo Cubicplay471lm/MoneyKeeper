@@ -1055,6 +1055,32 @@ input[type="number"]::-webkit-inner-spin-button {
 .settings-btn.danger { color: var(--danger); border-color: rgba(229,138,138,0.3); }
 .settings-btn.danger:hover { background: var(--danger-soft); }
 
+.balance-row {
+  align-items: flex-start;
+  flex-direction: column;
+}
+.balance-form {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+.balance-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  color: var(--text);
+  font-size: 14px;
+  outline: none;
+}
+.balance-form input:focus {
+  border-color: var(--accent-dim);
+  background: var(--surface-3);
+}
+.balance-form input::placeholder { color: var(--text-faint); }
+
 .settings-title {
   font-size: 12px;
   color: var(--text-dim);
@@ -1247,6 +1273,20 @@ input[type="number"]::-webkit-inner-spin-button {
     <section class="view" id="view-settings">
       <div class="section-header" style="margin-top:0">
         <h2>Настройки</h2>
+      </div>
+
+      <div class="settings-title">Баланс</div>
+      <div class="settings-section">
+        <div class="settings-row balance-row">
+          <div>
+            <div class="settings-label">Добавить к балансу</div>
+            <div class="settings-sublabel">Текущий остаток: <span id="balanceCurrent">0 ฿</span></div>
+          </div>
+          <form class="balance-form" id="balanceForm">
+            <input type="text" id="balanceAmount" inputmode="decimal" placeholder="Сумма, ฿" aria-label="Сумма для добавления в выбранной валюте">
+            <button class="settings-btn" type="submit">Добавить</button>
+          </form>
+        </div>
       </div>
 
       <div class="settings-title">Валюта</div>
@@ -1566,7 +1606,8 @@ function defaultState() {
       calendarMonth: currentYM(),
       selectedDate: todayStr(),
       exchangeRate: DEFAULT_RATE,
-      rateUpdatedAt: null
+      rateUpdatedAt: null,
+      balanceTHB: 0
     }
   };
 }
@@ -1620,15 +1661,18 @@ function loadState() {
     if (typeof s.selectedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s.selectedDate)) state.settings.selectedDate = s.selectedDate;
     if (typeof s.exchangeRate === 'number' && isFinite(s.exchangeRate) && s.exchangeRate > 0) state.settings.exchangeRate = s.exchangeRate;
     if (typeof s.rateUpdatedAt === 'number') state.settings.rateUpdatedAt = s.rateUpdatedAt;
+    if (typeof s.balanceTHB === 'number' && isFinite(s.balanceTHB) && s.balanceTHB >= 0) state.settings.balanceTHB = s.balanceTHB;
   }
 }
 
 function saveState() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    return true;
   } catch (e) {
     console.error('Save failed:', e);
     toast('Ошибка сохранения данных');
+    return false;
   }
 }
 
@@ -1676,6 +1720,35 @@ function monthTotal(ym) {
   return sumExpenses(expensesInMonth(ym));
 }
 
+function remainingBalance() {
+  return state.settings.balanceTHB - sumExpenses(state.expenses);
+}
+
+function addBalanceFunds() {
+  const amount = Number($('balanceAmount').value.trim().replace(',', '.'));
+  if (!isFinite(amount) || amount <= 0) {
+    toast('Введите корректную сумму');
+    return;
+  }
+
+  const updatedBalance = state.settings.balanceTHB + fromDisplay(amount);
+  if (!isFinite(updatedBalance)) {
+    toast('Введите корректную сумму');
+    return;
+  }
+
+  const previousBalance = state.settings.balanceTHB;
+  state.settings.balanceTHB = updatedBalance;
+  if (!saveState()) {
+    state.settings.balanceTHB = previousBalance;
+    return;
+  }
+
+  $('balanceAmount').value = '';
+  toast('Баланс пополнен');
+  renderAll();
+}
+
 function categoryBreakdown(list) {
   const map = new Map();
   list.forEach(e => {
@@ -1720,9 +1793,8 @@ function renderHome() {
 
 function renderHero() {
   const ym = state.settings.currentMonth;
-  const total = monthTotal(ym);
-  $('totalAmount').textContent = formatMoney(total);
-  $('totalLabel').textContent = monthLabel(ym);
+  $('totalAmount').textContent = formatMoney(remainingBalance());
+  $('totalLabel').textContent = 'Остаток';
   $('monthLabel').textContent = monthLabel(ym);
 
   // Currency toggle state
@@ -2357,6 +2429,8 @@ function renderSettings() {
     b.classList.toggle('active', b.dataset.cur === state.settings.currency);
   });
 
+  $('balanceCurrent').textContent = formatMoney(remainingBalance());
+  $('balanceAmount').placeholder = `Сумма, ${currencySymbol()}`;
   $('rateValue').textContent = state.settings.exchangeRate.toFixed(4);
   if (state.settings.rateUpdatedAt) {
     const d = new Date(state.settings.rateUpdatedAt);
@@ -2854,6 +2928,11 @@ function bindEvents() {
   });
 
   // Settings
+  $('balanceForm').addEventListener('submit', e => {
+    e.preventDefault();
+    addBalanceFunds();
+  });
+
   $('refreshRateBtn').addEventListener('click', async () => {
     const btn = $('refreshRateBtn');
     btn.disabled = true;
@@ -2907,7 +2986,8 @@ function exportData() {
     settings: {
       currency: state.settings.currency,
       exchangeRate: state.settings.exchangeRate,
-      rateUpdatedAt: state.settings.rateUpdatedAt
+      rateUpdatedAt: state.settings.rateUpdatedAt,
+      balanceTHB: state.settings.balanceTHB
     }
   };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -2974,6 +3054,12 @@ function importData(file) {
           state.settings.rateUpdatedAt = data.settings.rateUpdatedAt;
         }
       }
+      state.settings.balanceTHB = data.settings &&
+        typeof data.settings.balanceTHB === 'number' &&
+        isFinite(data.settings.balanceTHB) &&
+        data.settings.balanceTHB >= 0
+        ? data.settings.balanceTHB
+        : 0;
 
       saveState();
       toast('Данные импортированы');
