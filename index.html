@@ -1152,6 +1152,7 @@ input[type="number"]::-webkit-inner-spin-button {
         <div class="currency-toggle" id="currencyToggle">
           <button data-cur="THB">฿ THB</button>
           <button data-cur="RUB">₽ RUB</button>
+          <button data-cur="MYR">RM MYR</button>
         </div>
       </div>
 
@@ -1299,11 +1300,12 @@ input[type="number"]::-webkit-inner-spin-button {
           <div class="currency-toggle" id="settingsCurrency">
             <button data-cur="THB">฿ THB</button>
             <button data-cur="RUB">₽ RUB</button>
+            <button data-cur="MYR">RM MYR</button>
           </div>
         </div>
         <div class="settings-row">
           <div>
-            <div class="settings-label">Курс THB → RUB</div>
+            <div class="settings-label" id="rateLabel">Курс THB → RUB</div>
             <div class="settings-sublabel" id="rateUpdatedLabel">Не обновлялся</div>
           </div>
           <div style="display:flex;align-items:center;gap:8px">
@@ -1492,7 +1494,7 @@ input[type="number"]::-webkit-inner-spin-button {
 
 // ==================== CONSTANTS ====================
 const STORAGE_KEY = 'finance_tracker_v1';
-const DEFAULT_RATE = 2.7;
+const DEFAULT_RATES = { RUB: 2.7, MYR: 0.13 };
 const COLOR_PALETTE = [
   '#B8D98A', '#D9C78A', '#D9A88A', '#B8A8D9', '#8AB8D9', '#D98A9B',
   '#8AD9C7', '#C7D98A', '#D9B88A', '#8A9BD9', '#D98AB8', '#A8D9B8'
@@ -1549,12 +1551,15 @@ function fullDayLabel(dateStr) {
 
 function toDisplay(amountTHB) {
   const cur = state.settings.currency;
-  return cur === 'THB' ? amountTHB : amountTHB * state.settings.exchangeRate;
+  if (cur === 'THB') return amountTHB;
+  return amountTHB * (state.settings.exchangeRates[cur] || 0);
 }
 
 function fromDisplay(amount) {
   const cur = state.settings.currency;
-  return cur === 'THB' ? amount : amount / state.settings.exchangeRate;
+  if (cur === 'THB') return amount;
+  const rate = state.settings.exchangeRates[cur];
+  return rate > 0 ? amount / rate : 0;
 }
 
 function formatNumber(n) {
@@ -1563,7 +1568,9 @@ function formatNumber(n) {
 }
 
 function currencySymbol() {
-  return state.settings.currency === 'THB' ? '฿' : '₽';
+  if (state.settings.currency === 'THB') return '฿';
+  if (state.settings.currency === 'RUB') return '₽';
+  return 'RM';
 }
 
 function formatMoney(amountTHB) {
@@ -1605,7 +1612,8 @@ function defaultState() {
       currentMonth: currentYM(),
       calendarMonth: currentYM(),
       selectedDate: todayStr(),
-      exchangeRate: DEFAULT_RATE,
+      exchangeRates: { ...DEFAULT_RATES },
+      exchangeRate: DEFAULT_RATES.RUB,
       rateUpdatedAt: null,
       balanceTHB: 0
     }
@@ -1655,11 +1663,21 @@ function loadState() {
   // Settings
   if (parsed.settings && typeof parsed.settings === 'object') {
     const s = parsed.settings;
-    if (s.currency === 'THB' || s.currency === 'RUB') state.settings.currency = s.currency;
+    if (s.currency === 'THB' || s.currency === 'RUB' || s.currency === 'MYR') state.settings.currency = s.currency;
     if (typeof s.currentMonth === 'string' && /^\d{4}-\d{2}$/.test(s.currentMonth)) state.settings.currentMonth = s.currentMonth;
     if (typeof s.calendarMonth === 'string' && /^\d{4}-\d{2}$/.test(s.calendarMonth)) state.settings.calendarMonth = s.calendarMonth;
     if (typeof s.selectedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s.selectedDate)) state.settings.selectedDate = s.selectedDate;
-    if (typeof s.exchangeRate === 'number' && isFinite(s.exchangeRate) && s.exchangeRate > 0) state.settings.exchangeRate = s.exchangeRate;
+    if (typeof s.exchangeRates === 'object' && s.exchangeRates) {
+      if (typeof s.exchangeRates.RUB === 'number' && isFinite(s.exchangeRates.RUB) && s.exchangeRates.RUB > 0) {
+        state.settings.exchangeRates.RUB = s.exchangeRates.RUB;
+      }
+      if (typeof s.exchangeRates.MYR === 'number' && isFinite(s.exchangeRates.MYR) && s.exchangeRates.MYR > 0) {
+        state.settings.exchangeRates.MYR = s.exchangeRates.MYR;
+      }
+    } else if (typeof s.exchangeRate === 'number' && isFinite(s.exchangeRate) && s.exchangeRate > 0) {
+      state.settings.exchangeRates.RUB = s.exchangeRate;
+    }
+    state.settings.exchangeRate = state.settings.exchangeRates.RUB;
     if (typeof s.rateUpdatedAt === 'number') state.settings.rateUpdatedAt = s.rateUpdatedAt;
     if (typeof s.balanceTHB === 'number' && isFinite(s.balanceTHB) && s.balanceTHB >= 0) state.settings.balanceTHB = s.balanceTHB;
   }
@@ -1684,8 +1702,18 @@ async function refreshExchangeRate(silent = false) {
     const res = await fetch('https://open.er-api.com/v6/latest/THB', { cache: 'no-store' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
-    if (data && data.result === 'success' && data.rates && typeof data.rates.RUB === 'number' && data.rates.RUB > 0) {
-      state.settings.exchangeRate = data.rates.RUB;
+    if (data && data.result === 'success' && data.rates) {
+      let updated = false;
+      if (typeof data.rates.RUB === 'number' && data.rates.RUB > 0) {
+        state.settings.exchangeRates.RUB = data.rates.RUB;
+        state.settings.exchangeRate = data.rates.RUB;
+        updated = true;
+      }
+      if (typeof data.rates.MYR === 'number' && data.rates.MYR > 0) {
+        state.settings.exchangeRates.MYR = data.rates.MYR;
+        updated = true;
+      }
+      if (!updated) throw new Error('Некорректные данные');
       state.settings.rateUpdatedAt = Date.now();
       saveState();
       if (!silent) toast('Курс обновлён');
@@ -2431,7 +2459,10 @@ function renderSettings() {
 
   $('balanceCurrent').textContent = formatMoney(remainingBalance());
   $('balanceAmount').placeholder = `Сумма, ${currencySymbol()}`;
-  $('rateValue').textContent = state.settings.exchangeRate.toFixed(4);
+  const activeCurrency = state.settings.currency === 'THB' ? 'RUB' : state.settings.currency;
+  $('rateLabel').textContent = `Курс THB → ${activeCurrency}`;
+  const activeRate = state.settings.exchangeRates[activeCurrency];
+  $('rateValue').textContent = activeRate ? activeRate.toFixed(4) : '—';
   if (state.settings.rateUpdatedAt) {
     const d = new Date(state.settings.rateUpdatedAt);
     const str = new Intl.DateTimeFormat('ru-RU', {
@@ -2470,7 +2501,7 @@ function openExpenseModal(expenseId = null) {
   const saveBtn = $('expenseSave');
   const currencyLabel = $('expenseCurrencyLabel');
 
-  currencyLabel.textContent = state.settings.currency === 'THB' ? '฿' : '₽';
+  currencyLabel.textContent = currencySymbol();
   $('newCatForm').hidden = true;
 
   if (expenseId) {
@@ -2985,6 +3016,7 @@ function exportData() {
     categories: state.categories,
     settings: {
       currency: state.settings.currency,
+      exchangeRates: state.settings.exchangeRates,
       exchangeRate: state.settings.exchangeRate,
       rateUpdatedAt: state.settings.rateUpdatedAt,
       balanceTHB: state.settings.balanceTHB
@@ -3044,11 +3076,22 @@ function importData(file) {
       }
 
       if (data.settings && typeof data.settings === 'object') {
-        if (data.settings.currency === 'THB' || data.settings.currency === 'RUB') {
+        if (data.settings.currency === 'THB' || data.settings.currency === 'RUB' || data.settings.currency === 'MYR') {
           state.settings.currency = data.settings.currency;
         }
+        if (data.settings.exchangeRates && typeof data.settings.exchangeRates === 'object') {
+          if (typeof data.settings.exchangeRates.RUB === 'number' && isFinite(data.settings.exchangeRates.RUB) && data.settings.exchangeRates.RUB > 0) {
+            state.settings.exchangeRates.RUB = data.settings.exchangeRates.RUB;
+          }
+          if (typeof data.settings.exchangeRates.MYR === 'number' && isFinite(data.settings.exchangeRates.MYR) && data.settings.exchangeRates.MYR > 0) {
+            state.settings.exchangeRates.MYR = data.settings.exchangeRates.MYR;
+          }
+        }
         if (typeof data.settings.exchangeRate === 'number' && isFinite(data.settings.exchangeRate) && data.settings.exchangeRate > 0) {
-          state.settings.exchangeRate = data.settings.exchangeRate;
+          if (!data.settings.exchangeRates) {
+            state.settings.exchangeRates.RUB = data.settings.exchangeRate;
+          }
+          state.settings.exchangeRate = state.settings.exchangeRates.RUB;
         }
         if (typeof data.settings.rateUpdatedAt === 'number') {
           state.settings.rateUpdatedAt = data.settings.rateUpdatedAt;
